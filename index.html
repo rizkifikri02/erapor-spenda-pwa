@@ -382,12 +382,22 @@ var LOGO_SEKOLAH = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAOAAAADkCAYAAA
   'use strict';
   var $ = function (id) { return document.getElementById(id); };
   var token = '';
-  // Token sesi disimpan pada sessionStorage dan localStorage agar sesi lokal
-  // tetap dapat dipulihkan setelah halaman di-refresh atau browser dibuka ulang.
-  try { token = sessionStorage.getItem('rapor_token') || ''; } catch (e) {}
+  // localStorage menjadi sumber utama agar token yang dipakai untuk
+  // membaca cache IndexedDB sama dengan token yang terakhir disimpan.
+  // sessionStorage hanya menjadi cadangan untuk sesi lama.
+  try { token = localStorage.getItem('rapor_token') || ''; } catch (e) {}
   if (!token) {
-    try { token = localStorage.getItem('rapor_token') || ''; } catch (e) {}
+    try { token = sessionStorage.getItem('rapor_token') || ''; } catch (e) {}
   }
+  // Selaraskan kedua penyimpanan agar tidak ada token sesi yang berbeda.
+  try {
+    if (token) sessionStorage.setItem('rapor_token', token);
+    else sessionStorage.removeItem('rapor_token');
+  } catch (e) {}
+  try {
+    if (token) localStorage.setItem('rapor_token', token);
+    else localStorage.removeItem('rapor_token');
+  } catch (e) {}
 
   var state = { data: null, tab: null, view: null };
   var dbOffline = null;

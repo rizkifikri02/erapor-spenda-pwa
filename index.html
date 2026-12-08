@@ -382,7 +382,12 @@ var LOGO_SEKOLAH = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAOAAAADkCAYAAA
   'use strict';
   var $ = function (id) { return document.getElementById(id); };
   var token = '';
-  try { token = sessionStorage.getItem('rapor_token') || ''; } catch (e) { token = ''; }
+  // Token sesi disimpan pada sessionStorage dan localStorage agar sesi lokal
+  // tetap dapat dipulihkan setelah halaman di-refresh atau browser dibuka ulang.
+  try { token = sessionStorage.getItem('rapor_token') || ''; } catch (e) {}
+  if (!token) {
+    try { token = localStorage.getItem('rapor_token') || ''; } catch (e) {}
+  }
 
   var state = { data: null, tab: null, view: null };
   var dbOffline = null;
@@ -459,7 +464,14 @@ var LOGO_SEKOLAH = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAOAAAADkCAYAAA
 
   function simpanToken(t) {
     token = t || '';
-    try { if (t) sessionStorage.setItem('rapor_token', t); else sessionStorage.removeItem('rapor_token'); } catch (e) {}
+    try {
+      if (token) sessionStorage.setItem('rapor_token', token);
+      else sessionStorage.removeItem('rapor_token');
+    } catch (e) {}
+    try {
+      if (token) localStorage.setItem('rapor_token', token);
+      else localStorage.removeItem('rapor_token');
+    } catch (e) {}
   }
   function esc(s) {
     return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
@@ -595,11 +607,20 @@ var LOGO_SEKOLAH = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAOAAAADkCAYAAA
   async function segarkanData() {
     var r = await panggil('beranda');
     if (!r.ok) {
+      // Saat jaringan putus, pulihkan beranda dari cache tanpa menghapus token.
       try {
         var cache = await bacaLokal('cache', kunciLokal('beranda'));
         if (cache) { state.data = cache; modeOffline = true; return true; }
       } catch (e) {}
-      kembaliKeLogin(r.pesan); return false;
+      // Jangan menghapus sesi lokal hanya karena fetch gagal. Sesi hanya
+      // dihapus bila server secara eksplisit menyatakan sesi telah berakhir.
+      if (r.kode === 'SESI_HABIS') {
+        kembaliKeLogin(r.pesan);
+      } else {
+        layar('layar-login');
+        $('pesan-login').textContent = 'Koneksi server gagal dan data beranda belum tersedia di perangkat ini. Token sesi lokal tetap disimpan. Sambungkan internet lalu muat ulang aplikasi.';
+      }
+      return false;
     }
     state.data = r.data;
     modeOffline = false;

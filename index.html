@@ -305,6 +305,7 @@
     }
 
   </style>
+  <link rel="manifest" href="./manifest.json">
 </head>
 <body>
 
@@ -2134,6 +2135,18 @@ var LOGO_SEKOLAH = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAOAAAADkCAYAAA
   // ---- Awal ----
   if (token) { muatBeranda(); } else { layar('layar-login'); }
 })();
+</script>
+
+<script>
+  // Pendaftaran Service Worker untuk cache halaman aplikasi.
+  // Komunikasi API tetap menggunakan Cloudflare Worker seperti sebelumnya.
+  if ('serviceWorker' in navigator) {
+    window.addEventListener('load', function () {
+      navigator.serviceWorker.register('./sw.js').catch(function (error) {
+        console.warn('Service Worker belum dapat didaftarkan:', error);
+      });
+    });
+  }
 </script>
 </body>
 </html>

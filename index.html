@@ -383,7 +383,79 @@ var LOGO_SEKOLAH = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAOAAAADkCAYAAA
   var $ = function (id) { return document.getElementById(id); };
   var token = '';
   try { token = sessionStorage.getItem('rapor_token') || ''; } catch (e) { token = ''; }
+
   var state = { data: null, tab: null, view: null };
+  var dbOffline = null;
+  var modeOffline = false;
+
+  // Penyimpanan lokal untuk data terakhir dan draf nilai Sumatif.
+  // Data tetap terikat pada token sesi yang sedang digunakan.
+  function bukaDBOffline() {
+    if (!('indexedDB' in window)) return Promise.reject(new Error('Penyimpanan lokal tidak didukung browser.'));
+    if (dbOffline) return Promise.resolve(dbOffline);
+    return new Promise(function (resolve, reject) {
+      var req = indexedDB.open('rapor-spenda-offline-v1', 1);
+      req.onupgradeneeded = function () {
+        var db = req.result;
+        if (!db.objectStoreNames.contains('cache')) db.createObjectStore('cache');
+        if (!db.objectStoreNames.contains('draft')) db.createObjectStore('draft');
+      };
+      req.onsuccess = function () { dbOffline = req.result; resolve(dbOffline); };
+      req.onerror = function () { reject(req.error || new Error('Gagal membuka penyimpanan lokal.')); };
+    });
+  }
+  function kunciLokal(jenis, id) { return jenis + '|' + String(token || 'tanpa-sesi') + '|' + String(id || 'utama'); }
+  function simpanLokal(tabel, kunci, nilai) {
+    return bukaDBOffline().then(function (db) {
+      return new Promise(function (resolve, reject) {
+        var tx = db.transaction(tabel, 'readwrite');
+        tx.objectStore(tabel).put(nilai, kunci);
+        tx.oncomplete = function () { resolve(true); };
+        tx.onerror = function () { reject(tx.error || new Error('Gagal menyimpan data lokal.')); };
+      });
+    });
+  }
+  function bacaLokal(tabel, kunci) {
+    return bukaDBOffline().then(function (db) {
+      return new Promise(function (resolve, reject) {
+        var req = db.transaction(tabel, 'readonly').objectStore(tabel).get(kunci);
+        req.onsuccess = function () { resolve(req.result || null); };
+        req.onerror = function () { reject(req.error || new Error('Gagal membaca data lokal.')); };
+      });
+    });
+  }
+  function hapusLokal(tabel, kunci) {
+    return bukaDBOffline().then(function (db) {
+      return new Promise(function (resolve, reject) {
+        var tx = db.transaction(tabel, 'readwrite');
+        tx.objectStore(tabel).delete(kunci);
+        tx.oncomplete = function () { resolve(true); };
+        tx.onerror = function () { reject(tx.error || new Error('Gagal menghapus data lokal.')); };
+      });
+    });
+  }
+  function simpanCacheBeranda(data) {
+    return simpanLokal('cache', kunciLokal('beranda'), data).catch(function () {});
+  }
+  function simpanCacheNilai(id, data) {
+    return simpanLokal('cache', kunciLokal('nilai', id), data).catch(function () {});
+  }
+  function simpanDraftNilai(id, baris) {
+    return simpanLokal('draft', kunciLokal('sumatif', id), { pengampu_id: id, baris: baris, waktu: new Date().toISOString() });
+  }
+  function gabungDraftNilai(data, draft) {
+    if (!draft || !Array.isArray(draft.baris) || !Array.isArray(data.siswa)) return data;
+    var indeks = {};
+    draft.baris.forEach(function (b) { indeks[String(b.siswa_id)] = b; });
+    data.siswa.forEach(function (s) {
+      var b = indeks[String(s.siswa_id)];
+      if (!b) return;
+      s.s = Array.isArray(b.s) ? b.s.slice(0, 10) : s.s;
+      s.uas = b.uas === '' ? null : b.uas;
+      s.uts = b.uts === '' ? null : b.uts;
+    });
+    return data;
+  }
 
   function simpanToken(t) {
     token = t || '';
@@ -522,8 +594,16 @@ var LOGO_SEKOLAH = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAOAAAADkCAYAAA
   // ---- Beranda ----
   async function segarkanData() {
     var r = await panggil('beranda');
-    if (!r.ok) { kembaliKeLogin(r.pesan); return false; }
+    if (!r.ok) {
+      try {
+        var cache = await bacaLokal('cache', kunciLokal('beranda'));
+        if (cache) { state.data = cache; modeOffline = true; return true; }
+      } catch (e) {}
+      kembaliKeLogin(r.pesan); return false;
+    }
     state.data = r.data;
+    modeOffline = false;
+    await simpanCacheBeranda(r.data);
     return true;
   }
   async function muatBeranda() {
@@ -536,6 +616,19 @@ var LOGO_SEKOLAH = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAOAAAADkCAYAAA
       ? 'Tahun pelajaran ' + r.periode.tahunAjaran + ', semester ' + (r.periode.semester === 1 ? 'Ganjil' : 'Genap')
       : 'Belum ada periode aktif';
     $('nama-user').textContent = r.profil.nama || r.profil.email;
+    var infoOffline = $('info-offline');
+    if (!infoOffline) {
+      infoOffline = document.createElement('div');
+      infoOffline.id = 'info-offline';
+      infoOffline.className = 'catatan';
+      infoOffline.style.margin = '8px 12px';
+      var app = $('layar-app');
+      app.insertBefore(infoOffline, app.firstChild);
+    }
+    infoOffline.textContent = modeOffline
+      ? 'MODE OFFLINE — menampilkan data terakhir yang tersimpan. Perubahan nilai hanya tersimpan di perangkat sampai disinkronkan.'
+      : '';
+    infoOffline.hidden = !modeOffline;
     layar('layar-app');
     gambarMenu();
     gambarIsi();
@@ -973,9 +1066,21 @@ var LOGO_SEKOLAH = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAOAAAADkCAYAAA
     var r;
     if (v.jenis === 'nilai') {
       r = await panggil('nilai.muat', { pengampu_id: v.id });
-      if (!r.ok) { if (r.kode === 'SESI_HABIS') { kembaliKeLogin(r.pesan); return; } el.innerHTML = '<div class="galat-kotak">' + esc(r.pesan) + '</div><div class="baris-tombol">' + tombol('Kembali', 'nilai-kembali', '', 'sekunder') + '</div>'; return; }
-      v.data = r.data;
-      if (!v.tab) v.tab = (r.data.lm.length === 0 && r.data.bisaEdit) ? 'materi' : 'sumatif';
+      if (r.ok) {
+        v.data = r.data;
+        modeOffline = false;
+        await simpanCacheNilai(v.id, r.data);
+      } else {
+        if (r.kode === 'SESI_HABIS') { kembaliKeLogin(r.pesan); return; }
+        try { v.data = await bacaLokal('cache', kunciLokal('nilai', v.id)); } catch (e) { v.data = null; }
+        if (!v.data) { el.innerHTML = '<div class="galat-kotak">' + esc(r.pesan) + '</div><div class="baris-tombol">' + tombol('Kembali', 'nilai-kembali', '', 'sekunder') + '</div>'; return; }
+        modeOffline = true;
+      }
+      try {
+        var draftSumatif = await bacaLokal('draft', kunciLokal('sumatif', v.id));
+        if (draftSumatif) gabungDraftNilai(v.data, draftSumatif);
+      } catch (e) {}
+      if (!v.tab) v.tab = (v.data.lm.length === 0 && v.data.bisaEdit) ? 'materi' : 'sumatif';
       el.innerHTML = htmlNilai(v);
     } else if (v.jenis === 'wali') {
       await gambarWali(v); return;
@@ -989,6 +1094,7 @@ var LOGO_SEKOLAH = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAOAAAADkCAYAAA
   function htmlNilai(v) {
     var d = v.data, h = '';
     h += '<div class="baris-tombol">' + tombol('Kembali ke daftar tugas', 'nilai-kembali', '', 'sekunder') + '</div>';
+    if (modeOffline) h += '<div class="catatan">Anda sedang offline. Data kelas dan siswa berasal dari cache terakhir. Pastikan tersambung internet dan tekan Simpan nilai untuk mengirim draf ke server. Tombol kirim ke wali kelas tidak tersedia secara offline.</div>';
     h += '<h2>' + esc(d.mapel) + ' - kelas ' + esc(d.kelas) + '</h2><div>Status: ' + lencana(d.status) + (d.milik ? '' : ' <span class="kecil">(hanya melihat; guru: ' + esc(d.guru) + ')</span>') + '</div>';
     if (v.pesan) h += '<div class="' + (v.pesan.tipe === 'ok' ? 'ok-kotak' : 'galat-kotak') + '" role="status">' + esc(v.pesan.teks) + '</div>';
     if (d.untukAgama) h += '<div class="catatan">Mata pelajaran ini hanya untuk siswa beragama <strong>' + esc(d.untukAgama) + '</strong>. Hanya siswa tersebut yang tampil di bawah ini.</div>';
@@ -1208,9 +1314,29 @@ var LOGO_SEKOLAH = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAOAAAADkCAYAAA
       return gambarIsi();
     }
     if (a === 'nilai-simpan' || a === 'nilai-kirim') {
-      r = await panggil('nilai.sumatif', { pengampu_id: v.id, baris: kumpulBaris() });
-      if (!r.ok) { if (r.kode === 'SESI_HABIS') return kembaliKeLogin(r.pesan); v.pesan = { tipe: 'galat', teks: r.pesan }; return gambarIsi(); }
-      if (a === 'nilai-simpan') { v.pesan = { tipe: 'ok', teks: 'Nilai tersimpan (' + r.data.berubah + ' perubahan).' }; return gambarIsi(); }
+      var barisSumatif = kumpulBaris();
+      if (a === 'nilai-kirim' && (!navigator.onLine || modeOffline)) {
+        await simpanDraftNilai(v.id, barisSumatif);
+        v.pesan = { tipe: 'galat', teks: 'Belum dapat dikirim ke wali kelas saat offline. Nilai tersimpan sementara di perangkat. Sambungkan internet, simpan nilai ke server, lalu kirim ke wali kelas.' };
+        return gambarIsi();
+      }
+      r = await panggil('nilai.sumatif', { pengampu_id: v.id, baris: barisSumatif });
+      if (!r.ok) {
+        if (r.kode === 'SESI_HABIS') return kembaliKeLogin(r.pesan);
+        if (a === 'nilai-simpan') {
+          try { await simpanDraftNilai(v.id, barisSumatif); } catch (e) {}
+          v.pesan = { tipe: 'ok', teks: 'Koneksi ke server gagal. Nilai tersimpan sementara di perangkat ini dan belum masuk ke Google Sheets. Sambungkan internet lalu tekan Simpan nilai kembali.' };
+        } else {
+          try { await simpanDraftNilai(v.id, barisSumatif); } catch (e) {}
+          v.pesan = { tipe: 'galat', teks: 'Nilai belum dapat dikirim. Draf tersimpan di perangkat; pengiriman ke wali kelas harus dilakukan saat online.' };
+        }
+        return gambarIsi();
+      }
+      try { await hapusLokal('draft', kunciLokal('sumatif', v.id)); } catch (e) {}
+      if (a === 'nilai-simpan') {
+        v.pesan = { tipe: 'ok', teks: 'Nilai tersimpan di server (' + r.data.berubah + ' perubahan).' };
+        return gambarIsi();
+      }
       r = await panggil('nilai.kirim', { pengampu_id: v.id });
       v.pesan = r.ok ? { tipe: 'ok', teks: 'Nilai tersimpan dan terkirim ke wali kelas.' } : { tipe: 'galat', teks: r.pesan };
       return gambarIsi();
@@ -2100,9 +2226,20 @@ var LOGO_SEKOLAH = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAOAAAADkCAYAAA
     if (a === 'tugas-kembali') { A.kelasId = ''; return lanjut(); }
   });
 
+  var timerDraftNilai = null;
   $('isi').addEventListener('input', function (e) {
     var t = cariAksi(e);
-    if (t && t.dataset.aksi === 'sum-input' && state.view && state.view.jenis === 'nilai') hitungBarisKlien(t.dataset.siswa);
+    if (t && t.dataset.aksi === 'sum-input' && state.view && state.view.jenis === 'nilai') {
+      hitungBarisKlien(t.dataset.siswa);
+      clearTimeout(timerDraftNilai);
+      timerDraftNilai = setTimeout(function () {
+        try {
+          if (state.view && state.view.jenis === 'nilai' && state.view.tab === 'sumatif') {
+            simpanDraftNilai(state.view.id, kumpulBaris()).catch(function () {});
+          }
+        } catch (err) {}
+      }, 250);
+    }
   });
 
   $('isi').addEventListener('change', async function (e) {
@@ -2129,6 +2266,13 @@ var LOGO_SEKOLAH = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAOAAAADkCAYAAA
         if (r) ok('Penugasan tersimpan.');
       }
       return gambarAdminIsi();
+    }
+  });
+
+  window.addEventListener('online', function () {
+    if (modeOffline && token) {
+      var info = $('info-offline');
+      if (info) info.textContent = 'Internet terdeteksi kembali. Buka tugas dan tekan Simpan nilai untuk menyinkronkan draf ke server.';
     }
   });
 

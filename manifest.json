@@ -1,0 +1,14 @@
+
+{
+  "id": "./",
+  "name": "Rapor Online SMP Negeri 02 Sungai Penuh",
+  "short_name": "Rapor SPENDA",
+  "description": "Sistem Informasi Akademik dan Pengelolaan Rapor Digital SMP Negeri 02 Sungai Penuh",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#f4f7ff",
+  "theme_color": "#202f83",
+  "lang": "id"
+}
